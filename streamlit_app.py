@@ -1,11 +1,8 @@
-"""
-CODE PLAGIARISM DETECTOR - web frontend (Streamlit)
+"""Code Plagiarism Detector - Streamlit application."""
 
-Run from this folder:
-    streamlit run app.py
-"""
 import ast
 import difflib
+import html
 from itertools import combinations
 from pathlib import Path
 
@@ -22,88 +19,107 @@ st.title("🔍 Code Plagiarism Detector")
 st.caption("Finds copied Python solutions in coding contests, even after variables are renamed.")
 
 
-# ------------------------------------------------------------------ helpers
 def show_verdict(text: str) -> None:
-    """Colour-coded verdict box."""
     if text.startswith("HIGH"):
-        st.error(f"🚨 {text}")
+        st.error(text)
     elif text.startswith("MEDIUM"):
-        st.warning(f"⚠️ {text}")
+        st.warning(text)
     else:
-        st.success(f"✅ {text}")
+        st.success(text)
 
 
 def diff_page(name_a: str, code_a: str, name_b: str, code_b: str) -> str:
     table = difflib.HtmlDiff(wrapcolumn=70).make_table(
-        code_a.splitlines(), code_b.splitlines(), name_a, name_b
+        code_a.splitlines(),
+        code_b.splitlines(),
+        html.escape(name_a),
+        html.escape(name_b),
     )
-    # difflib escapes the code, so uploaded files cannot inject markup
     return (
         "<style>table.diff{font-family:monospace;font-size:13px;width:100%}"
-        ".diff_add{background:#d4f8d4}.diff_chg{background:#fff3b0}.diff_sub{background:#f8d4d4}</style>"
+        ".diff_add{background:#d4f8d4}.diff_chg{background:#fff3b0}"
+        ".diff_sub{background:#f8d4d4}</style>"
         + table
     )
 
 
 def show_html(page: str) -> None:
-    if hasattr(st, "iframe"):  # newer Streamlit
+    if hasattr(st, "iframe"):
         st.iframe(page, height=450)
-    else:  # older Streamlit
+    else:
         st.components.v1.html(page, height=450, scrolling=True)
 
 
-# ------------------------------------------------------------------ tabs
-tab1, tab2, tab3 = st.tabs(["📂 Compare many files", "✍️ Compare two codes", "📘 How it works"])
+tab_many, tab_two, tab_method = st.tabs(
+    ["📂 Compare many files", "✍️ Compare two codes", "📘 How it works"]
+)
 
-# ============================================================ TAB 1
-with tab1:
-    source = st.radio("Where are the submissions?", ["Upload my .py files", "Use sample files"], horizontal=True)
+with tab_many:
+    source = st.radio(
+        "Where are the submissions?",
+        ["Upload my .py files", "Use sample files"],
+        horizontal=True,
+    )
 
-    subs: dict[str, str] = {}
+    submissions: dict[str, str] = {}
     if source == "Upload my .py files":
         files = st.file_uploader(
             "Upload all submissions for ONE problem (at least 2 files)",
             type=["py"],
             accept_multiple_files=True,
         )
-        for f in files or []:
-            subs[f.name] = f.read().decode("utf-8", errors="ignore")
+        for file in files or []:
+            submissions[file.name] = file.getvalue().decode("utf-8", errors="replace")
     else:
-        problems = sorted(p.name for p in BASE.iterdir() if p.is_dir()) if BASE.exists() else []
+        problems = (
+            sorted(path.name for path in BASE.iterdir() if path.is_dir())
+            if BASE.exists()
+            else []
+        )
         if not problems:
-            st.warning("No sample folder found next to app.py.")
+            st.warning("No sample folder found next to streamlit_app.py.")
         else:
             problem = st.selectbox("Sample problem", problems)
-            for f in sorted((BASE / problem).glob("*.py")):
-                subs[f.name] = f.read_text(encoding="utf-8", errors="ignore")
+            for file in sorted((BASE / problem).glob("*.py")):
+                submissions[file.name] = file.read_text(
+                    encoding="utf-8", errors="replace"
+                )
 
     min_score = st.slider("Show pairs with final score of at least (%)", 0, 100, 0, 5)
 
-    if len(subs) < 2:
+    if len(submissions) < 2:
         st.info("Add at least two .py files (all solutions to the SAME problem) to start.")
     else:
         rows = []
-        for (na, ca), (nb, cb) in combinations(subs.items(), 2):
-            r = compare_two(ca, cb)
+        for (name_a, code_a), (name_b, code_b) in combinations(
+            submissions.items(), 2
+        ):
+            result = compare_two(code_a, code_b)
             rows.append(
                 {
-                    "File A": na,
-                    "File B": nb,
-                    "Token match %": round(r["token"] * 100, 1),
-                    "Structure match %": round(r["ast"] * 100, 1),
-                    "Final score %": round(r["final"] * 100, 1),
-                    "Verdict": r["verdict"],
+                    "File A": name_a,
+                    "File B": name_b,
+                    "Token match %": round(result["token"] * 100, 1),
+                    "Structure match %": round(result["ast"] * 100, 1),
+                    "Final score %": round(result["final"] * 100, 1),
+                    "Verdict": result["verdict"],
                 }
             )
-        df = pd.DataFrame(rows).sort_values("Final score %", ascending=False).reset_index(drop=True)
+        results = pd.DataFrame(rows).sort_values(
+            "Final score %", ascending=False
+        ).reset_index(drop=True)
 
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Files", len(subs))
-        c2.metric("Pairs compared", len(df))
-        c3.metric("HIGH risk pairs", int(df["Verdict"].str.startswith("HIGH").sum()))
-        c4.metric("Need review", int(df["Verdict"].str.startswith("MEDIUM").sum()))
+        col_files, col_pairs, col_high, col_review = st.columns(4)
+        col_files.metric("Files", len(submissions))
+        col_pairs.metric("Pairs compared", len(results))
+        col_high.metric(
+            "HIGH risk pairs", int(results["Verdict"].str.startswith("HIGH").sum())
+        )
+        col_review.metric(
+            "Need review", int(results["Verdict"].str.startswith("MEDIUM").sum())
+        )
 
-        shown = df[df["Final score %"] >= min_score].reset_index(drop=True)
+        shown = results[results["Final score %"] >= min_score].reset_index(drop=True)
         st.subheader("Ranked pairs (most similar first)")
         st.dataframe(
             shown,
@@ -111,28 +127,40 @@ with tab1:
             width="stretch",
             column_config={
                 "Final score %": st.column_config.ProgressColumn(
-                    "Final score %", min_value=0, max_value=100, format="%.1f%%"
+                    "Final score %",
+                    min_value=0,
+                    max_value=100,
+                    format="%.1f%%",
                 ),
             },
         )
-        st.caption("A high score means 'a human should look at this', not proof of cheating.")
+        st.caption("A high score means a human should review the pair, not proof of copying.")
         st.download_button(
             "⬇️ Download results as CSV",
-            df.to_csv(index=False).encode("utf-8"),
+            results.to_csv(index=False).encode("utf-8"),
             file_name="plagiarism_results.csv",
             mime="text/csv",
         )
 
-        if len(shown):
+        if not shown.empty:
             st.subheader("Side-by-side comparison")
-            labels = [f"{r['File A']}  vs  {r['File B']}  ({r['Final score %']}%)" for _, r in shown.iterrows()]
-            pick = st.selectbox("Pick a pair to inspect", labels)
-            row = shown.iloc[labels.index(pick)]
+            labels = [
+                f"{row['File A']} vs {row['File B']} ({row['Final score %']}%)"
+                for _, row in shown.iterrows()
+            ]
+            selected = st.selectbox("Pick a pair to inspect", labels)
+            row = shown.iloc[labels.index(selected)]
             show_verdict(row["Verdict"])
-            show_html(diff_page(row["File A"], subs[row["File A"]], row["File B"], subs[row["File B"]]))
+            show_html(
+                diff_page(
+                    row["File A"],
+                    submissions[row["File A"]],
+                    row["File B"],
+                    submissions[row["File B"]],
+                )
+            )
 
-# ============================================================ TAB 2
-with tab2:
+with tab_two:
     st.write("Paste two Python programs and click **Compare**.")
     default_a = (
         "def two_sum(nums, target):\n"
@@ -155,46 +183,45 @@ with tab2:
     code_b = right.text_area("Code B", default_b, height=280)
 
     if st.button("Compare", type="primary"):
-        bad = []
+        invalid = []
         for label, code in (("A", code_a), ("B", code_b)):
             try:
                 ast.parse(code)
             except SyntaxError:
-                bad.append(label)
-        if bad:
-            st.warning(f"Code {', '.join(bad)} has a syntax error, so its structure score counts as 0.")
-        r = compare_two(code_a, code_b)
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Token match", f"{r['token'] * 100:.1f}%")
-        m2.metric("Structure match", f"{r['ast'] * 100:.1f}%")
-        m3.metric("Final score", f"{r['final'] * 100:.1f}%")
-        show_verdict(r["verdict"])
+                invalid.append(label)
+        if invalid:
+            st.warning(
+                f"Code {', '.join(invalid)} has a syntax error, so its structure score is 0."
+            )
+        result = compare_two(code_a, code_b)
+        metric_token, metric_ast, metric_final = st.columns(3)
+        metric_token.metric("Token match", f"{result['token'] * 100:.1f}%")
+        metric_ast.metric("Structure match", f"{result['ast'] * 100:.1f}%")
+        metric_final.metric("Final score", f"{result['final'] * 100:.1f}%")
+        show_verdict(result["verdict"])
 
-# ============================================================ TAB 3
-with tab3:
+with tab_method:
     st.markdown(
         """
-### What problem does this solve?
-In coding contests some people copy a friend's solution and change variable names so it
-*looks* different. Checking every pair by eye is impossible, so this tool does it automatically.
+### How it works
 
-### How it works (2 layers)
-1. **Token match** - removes comments and spaces, turns every variable name into `ID`,
-   then compares groups of 4 tokens. Renaming variables changes nothing.
-2. **Structure match** - builds the program's *skeleton* (loops, ifs, functions) with Python's
-   `ast` module and compares the skeletons. Reordering functions or adding useless lines barely changes it.
+1. **Token match** removes comments and formatting, normalizes identifiers, and
+   compares groups of up to four tokens.
+2. **Structure match** uses Python's `ast` module to compare syntax-node and
+   parent/child patterns without variable names or literal values.
 
-### Final score
-`final = 0.4 x token + 0.6 x structure`
+The final score is `0.4 × token match + 0.6 × structure match`.
 
-| Final score | Verdict |
+| Final score | Signal |
 |---|---|
-| 70% or more | HIGH - likely copied |
-| 50% to 70% | MEDIUM - needs review |
+| 70% or more | HIGH - review manually |
+| 50% to below 70% | MEDIUM - review manually |
 | below 50% | LOW |
 
 ### Limits
-- Python files only.
-- Very short programs look alike naturally, so always review before accusing anyone.
+
+- Python source only.
+- Short or conventional programs can naturally look alike.
+- Scores are review signals, not proof of misconduct.
         """
     )
